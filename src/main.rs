@@ -20,6 +20,7 @@ use crate::boot::cpuid::cpuid_init;
 use crate::boot::multiboot::{multiboot2_init};
 use crate::drivers::acpi::acpi_tables::acpi_init;
 use crate::drivers::apic::apic::{apic_bsp_init, WORK_QUEUE};
+use crate::drivers::apic::io_apic::io_apics_init;
 use crate::drivers::pci::pci::pci_init;
 use crate::interrupts::gdt::gdt_init;
 use crate::interrupts::{idt_init, interrupts_enable};
@@ -185,6 +186,7 @@ fn kernel_main_post_stack() -> ! {
 
     acpi_init();
     apic_bsp_init();
+    io_apics_init();
     pci_init();
     prng_init();
 
