@@ -9,6 +9,7 @@ use crate::asm::outb;
 
 pub mod apic;
 mod pit;
+pub mod io_apic;
 
 pub const PIC1_COMMAND: u16 = 0x20;
 pub const PIC1_DATA: u16 = 0x21;
