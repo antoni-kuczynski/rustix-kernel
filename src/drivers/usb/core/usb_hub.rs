@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use crate::drivers::apic::apic::{set_timeout, timer_lapic_uptime_ms};
 use crate::drivers::usb::core::irq_mutex::IrqMutex;
 use crate::drivers::usb::core::usb_requests::{usb_request_clear_hub_feature, usb_request_clear_hub_port_connection_change, usb_request_clear_hub_port_feature, usb_request_get_hub_descriptor, usb_request_get_hub_port_status, usb_request_get_hub_status, usb_request_set_hub_depth, usb_request_set_hub_port_feature};
-use crate::drivers::usb::core::usb_transfers::{UsbDevice, UsbDeviceId, UsbSetupPacket, UsbTransferDirection, UsbTransferRecipient, UsbTransferRequest, UsbTransferStatus, UsbTransferType};
+use crate::drivers::usb::core::usb_transfers::{UsbDevice, UsbDeviceId, UsbTransferRequest, UsbTransferStatus};
 use crate::drivers::usb::{WValue};
 use crate::drivers::usb::core::UsbSpeed;
 use crate::drivers::usb::core::usb_transfers::UsbTransferStatus::{Completed, Disconnected, Error, Stalled};

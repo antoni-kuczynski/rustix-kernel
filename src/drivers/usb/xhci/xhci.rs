@@ -38,7 +38,6 @@ use alloc::collections::BTreeMap;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::arch::x86_64::_mm_mfence;
-use core::fmt::Error;
 use core::mem::size_of;
 use core::ops::Add;
 use core::ptr;
@@ -46,7 +45,6 @@ use core::sync::atomic::{compiler_fence, AtomicUsize, Ordering};
 use spin::once::Once;
 use x86_64::structures::idt::InterruptStackFrame;
 use x86_64::{PhysAddr, VirtAddr};
-
 use crate::drivers::apic::apic::{set_timeout, timer_lapic_uptime_ms, LAPIC};
 use crate::drivers::pci::pci_bar::{BarType, PciBAR};
 use crate::drivers::pci::pci_device::PciDeviceInitError::{
@@ -95,6 +93,7 @@ const PCI_CAPABILITY_POINTER_REGISTER: u32 = 0x34;
 const PCI_CAPABILITY_ID_MSIX: u8 = 0x11;
 const PCI_CAPABILITY_ID_MSI: u8 = 0x05;
 const PCI_CAPABILITY_NEXT_POINTER_OFFSET: u32 = 0x01;
+const PCI_CAPABILITY_LIST_MAX: usize = 48;
 const XHCI_INIT_TIMEOUT_MS: u64 = 1000;
 const RUNTIME_BASE_ALIGNMENT_MASK: u64 = !0x1f;
 const MAX_SLOTS_MASK: u32 = 0xFF;
@@ -298,14 +297,16 @@ fn find_pci_capability(dev: &PciDevice, capability_id: u8) -> Option<u8> {
         return None;
     }
 
+    let mut current_tries = 0;
     let mut cap_ptr = dev.pci_read8(PCI_CAPABILITY_POINTER_REGISTER);
-    while cap_ptr != 0 {
+    while cap_ptr != 0 && current_tries < PCI_CAPABILITY_LIST_MAX {
         let cap_id = dev.pci_read8(cap_ptr as u32);
         if cap_id == capability_id {
             return Some(cap_ptr);
         }
 
         cap_ptr = dev.pci_read8(cap_ptr as u32 + PCI_CAPABILITY_NEXT_POINTER_OFFSET);
+        current_tries += 1;
     }
 
     None
@@ -1282,8 +1283,10 @@ impl XhciInterrupter {
         }
 
         let mut batch = [Trb::new(); EVENT_BATCH_TRBS];
+        let max_drains: u8 = 5;
+        let mut current_drains: u8 = 0;
 
-        loop {
+        while current_drains < max_drains {
             let count = self.drain_batch(&mut batch);
             for trb in &batch[..count] {
                 xhci.dispatch_event(*trb);
@@ -1292,6 +1295,8 @@ impl XhciInterrupter {
             if count < EVENT_BATCH_TRBS {
                 break;
             }
+
+            current_drains += 1;
         }
     }
 }
@@ -3756,7 +3761,7 @@ fn xhci_init_port_states(xhci: &Arc<XHCI>) {
             } else {
                 kprintln_xhci!(Error, "Startup: USB3 device on port {} failed to perform hardware initialization.", port);
                 ports.set_state(port, PortState::Idle);
-                return;
+                continue;
             }
         }
     }
@@ -4065,23 +4070,6 @@ impl UsbHostController for XHCI {
         Some(dev.output_context().slot().get_usb_address())
     }
 
-    fn disconnect_device(&self, hardware_id: u8) -> Result<(), &'static str> {
-        self.disconnect_device_by_slot(hardware_id)
-    }
-
-    fn acquire_default_address(&self, hub: &Arc<UsbDevice>, hub_port: u16) -> bool {
-        let is_acquired = self.default_address.lock().acquire_or_wait(hub, hub_port);
-        if is_acquired {
-            self.start_default_address_timeout(hub.hardware_id, hub_port);
-        }
-        is_acquired
-    }
-
-    fn release_default_address(&self, hub_hardware_id: u8, hub_port: u16) {
-        let next = self.default_address.lock().release(hub_hardware_id, hub_port);
-        self.hand_default_address_to(next);
-    }
-
     fn enumerate_device_behind_hub(&self, hub: &Arc<UsbDevice>, hub_port: u8, speed: UsbSpeed) -> Result<(), &'static str> {
         let hub_slot_id = hub.hardware_id;
         let hub_device = self.device_from_slot_id(hub_slot_id).ok_or("Hub has no slot on this controller.")?;
@@ -4106,5 +4094,22 @@ impl UsbHostController for XHCI {
 
         self.send_enable_slot_command(location)
             .map_err(|_| "Sending Enable Slot for the device behind the hub failed.")
+    }
+
+    fn disconnect_device(&self, hardware_id: u8) -> Result<(), &'static str> {
+        self.disconnect_device_by_slot(hardware_id)
+    }
+
+    fn acquire_default_address(&self, hub: &Arc<UsbDevice>, hub_port: u16) -> bool {
+        let is_acquired = self.default_address.lock().acquire_or_wait(hub, hub_port);
+        if is_acquired {
+            self.start_default_address_timeout(hub.hardware_id, hub_port);
+        }
+        is_acquired
+    }
+
+    fn release_default_address(&self, hub_hardware_id: u8, hub_port: u16) {
+        let next = self.default_address.lock().release(hub_hardware_id, hub_port);
+        self.hand_default_address_to(next);
     }
 }

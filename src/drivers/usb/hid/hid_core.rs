@@ -11,7 +11,7 @@ use crate::drivers::usb::core::irq_mutex::IrqMutex;
 use crate::drivers::usb::core::usb_core::{usb_clear_endpoint_halt, usb_unregister_device};
 use crate::drivers::usb::core::usb_descriptors::{UsbInterfaceTree};
 use crate::drivers::usb::core::usb_requests::{hid_request_set_boot_protocol, hid_request_set_idle_indefinitely};
-use crate::drivers::usb::core::usb_transfers::{UsbDevice, UsbDeviceId, UsbSetupPacket, UsbTransferRequest, UsbTransferStatus, UsbTransferType};
+use crate::drivers::usb::core::usb_transfers::{UsbDevice, UsbDeviceId, UsbTransferRequest, UsbTransferStatus};
 use crate::drivers::usb::core::usb_transfers::UsbTransferStatus::{Completed, Disconnected, Error, Stalled};
 use crate::drivers::usb::hid::hid_keyboard::{HidKeyboard};
 use crate::drivers::usb::hid::hid_mouse::HidMouse;

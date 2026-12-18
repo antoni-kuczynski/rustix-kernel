@@ -7,7 +7,7 @@ use core::ptr::slice_from_raw_parts;
 use crate::drivers::input::mouse::mouse::{handle_mouse_event, MouseButton, MouseButtonAction, MouseEvent};
 use crate::drivers::usb::core::irq_mutex::IrqMutex;
 use crate::drivers::usb::core::usb_requests::usb_request_interrupt_in;
-use crate::drivers::usb::core::usb_transfers::{UsbDevice, UsbTransferRequest, UsbTransferStatus, UsbTransferType};
+use crate::drivers::usb::core::usb_transfers::{UsbDevice, UsbTransferRequest};
 use crate::drivers::usb::hid::hid_core::{on_interrupt_in, HidDriver, RawHidReport};
 use crate::{kprintln_hid_core, kprintln_hid_core_debug};
 use crate::video::framebuffer::{fb_height, fb_width};
@@ -95,6 +95,11 @@ impl HidDriver for HidMouse {
         if desc.id_vendor() == CH9329_VENDOR_ID && desc.id_product() == CH9329_PRODUCT_ID {
             if data[0] == 0x01 {
                 //relative mouse - remove the report type byte
+                if data.len() < 5 {
+                    kprintln_hid_core_debug!( "Skipping invalid CH9329 data packet with length {} < 5.", data.len());
+                    return;
+                }
+
                 data = unsafe { &*slice_from_raw_parts(data.as_ptr().add(1), 4) };
             } else if data[0] == 0x02 {
                 handle_ch92329_absolute_quirk(data);
@@ -106,13 +111,7 @@ impl HidDriver for HidMouse {
             let x_raw = (data[1] as i8) as isize;
             let y_raw = (data[2] as i8) as isize;
 
-            let sign_x = if x_raw == 1 { -1 } else { 1 };
-            let sign_y = if y_raw == 1 { -1 } else { 1 };
-
-            let move_x = x_raw * sign_x;
-            let move_y = y_raw * sign_y;
-
-            let mouse_event = MouseEvent::new_move_relative(move_x, move_y);
+            let mouse_event = MouseEvent::new_move_relative(x_raw, y_raw);
             handle_mouse_event(mouse_event);
         }
 

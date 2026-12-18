@@ -51,7 +51,7 @@ use x86_64::{PhysAddr, VirtAddr};
 use crate::drivers::usb::xhci::xhci::XhciDeviceLocation;
 use crate::drivers::usb::xhci::xhci_trb::Trb;
 use crate::drivers::usb::xhci::xhci_trb_ring::RingError::Unsupported;
-use crate::{kprintln_xhci, kprintln_xhci_debug};
+use crate::{kprintln_xhci};
 use crate::memory::dma::{dma_alloc_zeroed, DmaAlloc};
 use crate::memory::page_tables::PageSize;
 

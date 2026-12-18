@@ -268,7 +268,7 @@ impl UsbConfigurationTree {
         while offset < data.len() {
             let b_length = data[offset] as usize;
 
-            if b_length == 0 || offset + b_length > data.len() {
+            if b_length < 2 || offset + b_length > data.len() {
                 break;
             }
 
