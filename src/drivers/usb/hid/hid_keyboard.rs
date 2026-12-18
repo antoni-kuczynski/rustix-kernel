@@ -7,7 +7,7 @@ use crate::drivers::input::kbd::keyboard::{handle_key_event, KeyAction, KeyEvent
 use crate::drivers::input::kbd::KeyCode;
 use crate::drivers::usb::core::irq_mutex::IrqMutex;
 use crate::drivers::usb::core::usb_requests::usb_request_interrupt_in;
-use crate::drivers::usb::core::usb_transfers::{UsbDevice, UsbTransferRequest, UsbTransferStatus, UsbTransferType};
+use crate::drivers::usb::core::usb_transfers::{UsbDevice, UsbTransferRequest};
 use crate::drivers::usb::hid::hid_core::{on_interrupt_in, HidDriver, RawHidReport};
 use crate::{kprintln_hid_core, kprintln_hid_core_debug};
 
@@ -58,9 +58,10 @@ impl HidDriver for HidKeyboard {
             }
         }
 
-        for key in new_keys {
-            if *key != 0 && !old_keys.contains(key) {
-                let key_code = match hid_to_keycode(*key) {
+        for i in 2..new_keys.len() {
+            let key = new_keys[i];
+            if key != 0 && !old_keys[2..].contains(&key) {
+                let key_code = match hid_to_keycode(key) {
                     None => continue,
                     Some(x) => x
                 };
@@ -73,8 +74,9 @@ impl HidDriver for HidKeyboard {
             }
         }
 
-        for key in old_keys {
-            if key != 0 && !new_keys.contains(&key) {
+        for i in 2..new_keys.len() {
+            let key = old_keys[i];
+            if key != 0 && !new_keys[2..].contains(&key) {
                 let key_code = match hid_to_keycode(key) {
                     None => continue,
                     Some(x) => x
