@@ -5,7 +5,7 @@
 use alloc::vec::Vec;
 use core::ops::Add;
 use core::ptr::{read_volatile, write_volatile};
-use spin::{Mutex, Once};
+use spin::{Once};
 use x86_64::PhysAddr;
 use crate::boot::cpuid::CpuId;
 use crate::{kprintln, kprintln_failed, kprintln_ok};
@@ -14,6 +14,7 @@ use crate::drivers::acpi::tables::madt::{Madt, MadtInterruptSourceOverrideInfo, 
 use crate::drivers::apic::apic::LAPIC;
 use crate::memory::ioremap::{ioremap_permanent, IoAlloc};
 use crate::memory::page_tables::PageSize;
+use crate::misc::irq_mutex::IrqMutex;
 
 const IOREDTBL_BASE: u8 = 0x10;
 const IOREDTBL_PIN_POLARITY_LOW: u32 = 1 << 13;
@@ -52,6 +53,18 @@ impl IoApic {
             let iowin = self.mmio.virt_addr.add(IOWIN_OFFSET).as_mut_ptr::<u32>();
             write_volatile(regsel, reg as u32);
             write_volatile(iowin, value);
+        }
+    }
+
+    fn max_redirection_entries(&self) -> u8 {
+        (((self.read32(0x01) >> 16) & 0xFF) + 1) as u8
+    }
+
+    fn mask_all_pins(&mut self) {
+        for pin in 0..self.max_redirection_entries() {
+            let reg_low = IOREDTBL_BASE + pin * 2;
+            self.write32(reg_low, IOREDTBL_MASKED);
+            self.write32(reg_low + 1, 0);
         }
     }
 
@@ -125,7 +138,7 @@ fn map_irqs(interrupt_source_overrides: &Vec<MadtInterruptSourceOverrideInfo>) {
         let mut valid_io_apic_index = None;
         for (index, io_apic) in io_apics.iter_mut().enumerate() {
             let base = io_apic.global_system_interrupt_base;
-            let max_redirection = ((io_apic.read32(0x01) >>16) & 0xFF) + 1;
+            let max_redirection = io_apic.max_redirection_entries() as u32;
 
             let is_valid_controller_for_irq = base <= gsi && gsi < base + max_redirection;
 
@@ -179,20 +192,26 @@ fn io_apic_init(io_apic: &MadtIoApicInfo) {
     let global_system_interrupt_base = io_apic.global_system_interrupt_base;
     let id = io_apic.id;
 
-    let io_apic_struct = IoApic {
+    let mut io_apic_struct = IoApic {
         id,
         global_system_interrupt_base,
         mmio,
     };
 
+    io_apic_struct.mask_all_pins();
     IO_APICS.lock().push(io_apic_struct);
 }
 
 #[derive(Debug)]
 pub enum IoApicError {
     NoIoApicPresentForIrq,
+    IrqOutsideOfRange
 }
 pub fn io_apic_set_irq_masked(irq: u8, masked: bool) -> Result<(), IoApicError> {
+    if irq > 15 {
+        return Err(IoApicError::IrqOutsideOfRange);
+    }
+
     let (io_apic_index, pin) = {
         let lock = IRQ_TO_IO_APIC.lock();
         match lock[irq as usize] {
@@ -209,5 +228,5 @@ pub fn io_apic_set_irq_masked(irq: u8, masked: bool) -> Result<(), IoApicError> 
 type IoApicIndex = usize;
 type Pin = u8;
 
-static IO_APICS: Mutex<Vec<IoApic>> = Mutex::new(Vec::new());
-static IRQ_TO_IO_APIC: Mutex<[Option<(IoApicIndex, Pin)>; 16]> = Mutex::new([None; 16]);
+static IO_APICS: IrqMutex<Vec<IoApic>> = IrqMutex::new(Vec::new());
+static IRQ_TO_IO_APIC: IrqMutex<[Option<(IoApicIndex, Pin)>; 16]> = IrqMutex::new([None; 16]);
