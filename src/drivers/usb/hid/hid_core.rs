@@ -41,6 +41,8 @@ pub trait HidDriver: Send {
     fn handle_hid_report(&mut self, report: RawHidReport);
 
     fn start_listening(&mut self);
+
+    fn on_reports_interrupted(&mut self);
 }
 
 pub struct HidCore {
@@ -114,6 +116,8 @@ pub fn on_interrupt_in(request: Arc<IrqMutex<UsbTransferRequest>>) {
             let endpoint = req.endpoint_address;
             let dev = req.target_device.clone();
 
+            hid_notify_reports_interrupted(dev.system_id, endpoint);
+
             if usb_clear_endpoint_halt(dev, endpoint, hid_on_cleared_endpoint_halt).is_err() {
                 kprintln_hid_core!(Error, "Clearing halted endpoint failed.");
             }
@@ -122,6 +126,7 @@ pub fn on_interrupt_in(request: Arc<IrqMutex<UsbTransferRequest>>) {
 
         if req.status != Completed {
             kprintln_hid_core!(Error, "Transfer request failed to complete - status {:?}", req.status);
+            hid_notify_reports_interrupted(req.target_device.system_id, req.endpoint_address);
             return;
         }
 
@@ -145,6 +150,13 @@ pub fn on_interrupt_in(request: Arc<IrqMutex<UsbTransferRequest>>) {
 
     if let Some(controller) = device.host_controller.upgrade() {
         let _ = controller.submit_request(request);
+    }
+}
+
+fn hid_notify_reports_interrupted(system_id: UsbDeviceId, endpoint_address: u8) {
+    let hid = HID_CORE.lock();
+    if let Some(hid_device) = hid.devices.get(&(system_id, endpoint_address)) {
+        hid_device.lock().on_reports_interrupted();
     }
 }
 

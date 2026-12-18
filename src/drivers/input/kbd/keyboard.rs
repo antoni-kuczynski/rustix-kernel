@@ -9,6 +9,14 @@ use crate::drivers::input::kbd::{keycode_to_char, KeyCode};
 use crate::{kprint_raw};
 use crate::drivers::input::kbd::keyboard::KeyAction::Pressed;
 
+pub const TYPEMATIC_DELAY_MS: u64 = 500;
+pub const TYPEMATIC_INTERVAL_BETWEEN_PRESSES_MS: u64 = 30;
+
+/// Basically if it's a key that toggles its state
+pub fn is_typematic_key(key_code: KeyCode) -> bool {
+    !matches!(key_code, KeyCode::CAPS_LOCK | KeyCode::NUMPAD_LOCK | KeyCode::SCROLL_LOCK)
+}
+
 #[derive(Copy, Clone, PartialEq)]
 pub enum KeyAction {
     Pressed = 1,

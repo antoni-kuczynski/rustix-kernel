@@ -3,7 +3,11 @@
  * 29/07/2026
  */
 use alloc::sync::Arc;
-use crate::drivers::input::kbd::keyboard::{handle_key_event, KeyAction, KeyEvent};
+use core::sync::atomic::{AtomicUsize, Ordering};
+use crate::drivers::apic::apic::set_timeout;
+use crate::drivers::input::kbd::keyboard::{
+    handle_key_event, is_typematic_key, KeyAction, KeyEvent, TYPEMATIC_DELAY_MS, TYPEMATIC_INTERVAL_BETWEEN_PRESSES_MS,
+};
 use crate::drivers::input::kbd::KeyCode;
 use crate::drivers::usb::core::irq_mutex::IrqMutex;
 use crate::drivers::usb::core::usb_requests::usb_request_interrupt_in;
@@ -13,12 +17,46 @@ use crate::{kprintln_hid_core, kprintln_hid_core_debug};
 
 const BOOT_KEYBOARD_REPORT_LENGTH: usize = 8;
 
-//TODO: typematic support
+struct Typematic {
+    generation: AtomicUsize,
+}
+
+impl Typematic {
+    fn new() -> Self {
+        Self { generation: AtomicUsize::new(0) }
+    }
+
+    fn start(self: &Arc<Self>, key_code: KeyCode) {
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+        Self::schedule(self.clone(), generation, key_code, TYPEMATIC_DELAY_MS);
+    }
+
+    fn stop(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    //every timer has a current generation number attached to it, which is incremented
+    //on every timer start/stop. when the attached gen and current gen dont match its stopped
+    fn schedule(this: Arc<Self>, generation: usize, key_code: KeyCode, delay_ms: u64) {
+        set_timeout(delay_ms, move || {
+            if this.generation.load(Ordering::SeqCst) != generation {
+                return;
+            }
+
+            handle_key_event(KeyEvent::new(key_code, KeyAction::Pressed, false));
+            Self::schedule(this, generation, key_code, TYPEMATIC_INTERVAL_BETWEEN_PRESSES_MS);
+        });
+    }
+}
+
+
 pub struct HidKeyboard {
     device: Arc<UsbDevice>,
     in_endpoint_address: u8,
     pending_request: Option<Arc<IrqMutex<UsbTransferRequest>>>,
     previous_key_state: [u8; 8],
+    typematic: Arc<Typematic>,
+    current_typematic_key: Option<u8>,
 }
 
 impl HidKeyboard {
@@ -27,8 +65,22 @@ impl HidKeyboard {
             device,
             in_endpoint_address,
             pending_request: None,
-            previous_key_state: [0; 8]
+            previous_key_state: [0; 8],
+            typematic: Arc::new(Typematic::new()),
+            current_typematic_key: None,
         }
+    }
+
+    fn stop_repeat(&mut self) {
+        self.typematic.stop();
+        self.current_typematic_key = None;
+    }
+}
+
+impl Drop for HidKeyboard {
+    fn drop(&mut self) {
+        //typamatic lives inside timer callbacks and need to be dropped manually
+        self.typematic.stop();
     }
 }
 
@@ -71,12 +123,23 @@ impl HidDriver for HidKeyboard {
                     false
                 );
                 handle_key_event(key_event);
+
+                if is_typematic_key(key_code) {
+                    self.current_typematic_key = Some(key);
+                    self.typematic.start(key_code);
+                } else {
+                    self.stop_repeat();
+                }
             }
         }
 
         for i in 2..new_keys.len() {
             let key = old_keys[i];
             if key != 0 && !new_keys[2..].contains(&key) {
+                if self.current_typematic_key == Some(key) {
+                    self.stop_repeat(); //new key pressed, stop the old one
+                }
+
                 let key_code = match hid_to_keycode(key) {
                     None => continue,
                     Some(x) => x
@@ -109,7 +172,6 @@ impl HidDriver for HidKeyboard {
         let max_packet_size = endpoint.w_max_packet_size as usize;
         
         kprintln_hid_core_debug!( "[HID KBD] Allocating buffer with size w_max_packet_size={}.", max_packet_size);
-        kprintln_hid_core!(Info, "Press Caps Lock to restart the PC.");
 
         let Some(request) = usb_request_interrupt_in(device.clone(), self.in_endpoint_address, max_packet_size, on_interrupt_in) else {
             kprintln_hid_core!(Error, "[HID KBD] Failed to allocate interrupt IN request.");
@@ -121,6 +183,11 @@ impl HidDriver for HidKeyboard {
         if let Some(controller) = device.host_controller.upgrade() {
             let _ = controller.submit_request(request);
         }
+    }
+
+    fn on_reports_interrupted(&mut self) {
+        //even if keyboard dies, it still lives in callbacks
+        self.stop_repeat();
     }
 }
 
