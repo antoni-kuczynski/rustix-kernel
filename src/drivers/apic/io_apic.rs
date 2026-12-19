@@ -12,6 +12,8 @@ use crate::{kprintln, kprintln_failed, kprintln_ok};
 use crate::drivers::acpi::acpi_tables::{acpi_get_sdt_table, ACPISignature};
 use crate::drivers::acpi::tables::madt::{Madt, MadtInterruptSourceOverrideInfo, MadtIoApicInfo};
 use crate::drivers::apic::apic::LAPIC;
+use crate::interrupts::router::{register_handler, RoutedInterruptHandler};
+use crate::interrupts::vector::{allocate_vector, free_vector, InterruptVector};
 use crate::memory::ioremap::{ioremap_permanent, IoAlloc};
 use crate::memory::page_tables::PageSize;
 use crate::misc::irq_mutex::IrqMutex;
@@ -79,6 +81,12 @@ impl IoApic {
         }
 
         self.write32(reg_low, low);
+    }
+
+    pub fn set_pin_vector(&mut self, pin: u8, vector: u8) {
+        let reg_low = IOREDTBL_BASE + (pin * 2);
+        let low = self.read32(reg_low);
+        self.write32(reg_low, (low & !0xFF) | vector as u32);
     }
 
     pub fn write_ioredtbl(
@@ -205,7 +213,9 @@ fn io_apic_init(io_apic: &MadtIoApicInfo) {
 #[derive(Debug)]
 pub enum IoApicError {
     NoIoApicPresentForIrq,
-    IrqOutsideOfRange
+    IrqOutsideOfRange,
+    NoFreeVector,
+    HandlerAlreadyRegistered,
 }
 pub fn io_apic_set_irq_masked(irq: u8, masked: bool) -> Result<(), IoApicError> {
     if irq > 15 {
@@ -223,6 +233,24 @@ pub fn io_apic_set_irq_masked(irq: u8, masked: bool) -> Result<(), IoApicError> 
     let mut io_apic = &mut IO_APICS.lock()[io_apic_index];
     io_apic.set_pin_masked(pin, masked);
     Ok(())
+}
+
+/// Allocates a vector for the legacy IRQ, leaves it masked/unmasked as it was before
+pub fn io_apic_register_irq(irq: u8, handler: RoutedInterruptHandler) -> Result<InterruptVector, IoApicError> {
+    if irq > 15 {
+        return Err(IoApicError::IrqOutsideOfRange);
+    }
+
+    let (io_apic_index, pin) = IRQ_TO_IO_APIC.lock()[irq as usize].ok_or(IoApicError::NoIoApicPresentForIrq)?;
+    let vector = allocate_vector().ok_or(IoApicError::NoFreeVector)?;
+    if !register_handler(vector, handler) {
+        free_vector(vector);
+        return Err(IoApicError::HandlerAlreadyRegistered);
+    }
+
+    let mut io_apics = IO_APICS.lock();
+    io_apics[io_apic_index].set_pin_vector(pin, vector.as_u8());
+    Ok(vector)
 }
 
 type IoApicIndex = usize;
