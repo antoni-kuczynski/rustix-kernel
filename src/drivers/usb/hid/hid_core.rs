@@ -7,7 +7,7 @@ use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use crate::drivers::input::kbd::keyboard::{GlobalKeyboard, GLOBAL_KEYBOARD};
 use crate::drivers::input::mouse::mouse::{GlobalMouse, GLOBAL_MOUSE};
-use crate::drivers::usb::core::irq_mutex::IrqMutex;
+use crate::misc::irq_mutex::IrqMutex;
 use crate::drivers::usb::core::usb_core::{usb_clear_endpoint_halt, usb_unregister_device};
 use crate::drivers::usb::core::usb_descriptors::{UsbInterfaceTree};
 use crate::drivers::usb::core::usb_requests::{hid_request_set_boot_protocol, hid_request_set_idle_indefinitely};

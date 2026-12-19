@@ -6,7 +6,7 @@ use alloc::sync::{Arc, Weak};
 use alloc::collections::BTreeMap;
 use spin::Once;
 use crate::drivers::usb::core::usb_descriptors::*;
-use crate::drivers::usb::core::irq_mutex::*;
+use crate::misc::irq_mutex::IrqMutex;
 use crate::drivers::usb::core::usb_hub::{usb_hub_register_port_device, usb_issue_hub_descriptor};
 use crate::drivers::usb::core::usb_requests::{
     usb_request_clear_endpoint_halt, usb_request_clear_tt_buffer, usb_request_get_configuration_descriptor,
