@@ -24,14 +24,26 @@
 # I have a p110 so thats the one used here
 # Requires a .venv set up inside scripts/.venv and tapo package installed
 
+# Credentials come from the environment (TAPO_EMAIL, TAPO_PASSWORD, TAPO_DEVICE_IP)
+# boot.sh exports them from scripts/boot.env, see scripts/boot.env.example
+
 import asyncio
+import os
 import sys
 
 from tapo import ApiClient
 
-tapo_email = "tapo_email"
-tapo_password = "tapo_password"
-device_ip = "smart_plug_id"
+
+def require_env(name):
+    value = os.environ.get(name)
+    if not value:
+        sys.exit(f"{name} is not set. Fill it in scripts/boot.env (see scripts/boot.env.example).")
+    return value
+
+
+tapo_email = require_env("TAPO_EMAIL")
+tapo_password = require_env("TAPO_PASSWORD")
+device_ip = require_env("TAPO_DEVICE_IP")
 
 client = ApiClient(tapo_email, tapo_password)
 # ============================================================================

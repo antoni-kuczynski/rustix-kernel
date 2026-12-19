@@ -29,12 +29,26 @@ BUILD_MODE="debug"
 CARGO_FLAGS=""
 PXE_MODE=0
 
-PXE_TARGET_SERVER="YOUR_HOSTNAME"
-PXE_TFTP_ROOT="/tftpboot/rustix"
-WOL_MACS=(
-  "00:11:22:33:44:55"
-  "AA:BB:CC:DD:EE:FF"
-)
+# Local settings live in scripts/boot.env
+BOOT_ENV="${SCRIPTS_FOLDER}/boot.env"
+if [[ -f "${BOOT_ENV}" ]]; then
+  source "${BOOT_ENV}"
+fi
+
+PXE_TARGET_SERVER="${PXE_TARGET_SERVER:-}"
+PXE_TFTP_ROOT="${PXE_TFTP_ROOT:-/tftpboot/rustix}"
+if ! declare -p WOL_MACS &>/dev/null; then
+  WOL_MACS=()
+fi
+TAPO_ENABLED="${TAPO_ENABLED:-0}"
+# tapo_plug.py reads these from the environment
+export TAPO_EMAIL="${TAPO_EMAIL:-}"
+export TAPO_PASSWORD="${TAPO_PASSWORD:-}"
+export TAPO_DEVICE_IP="${TAPO_DEVICE_IP:-}"
+
+tapo_plug() {
+  "${PYTHON_VENV_DIR}/python" "${SCRIPTS_FOLDER}/tapo_plug.py" "$1"
+}
 
 print_help() {
   echo "Usage: $0 [OPTIONS]"
@@ -120,18 +134,28 @@ cargo build ${CARGO_FLAGS}
 # ======================================================================================================================
 #   PXE DEPLOYMENT
 # ======================================================================================================================
-"${PYTHON_VENV_DIR}/python" "${SCRIPTS_FOLDER}/tapo_plug.py" "off" # Turn off the smart plug
 if [[ "${PXE_MODE}" -eq 1 ]]; then
   echo "==> PXE Deployment Mode enabled"
+
+  if [[ -z "${PXE_TARGET_SERVER}" ]]; then
+    echo "Error: PXE_TARGET_SERVER is not set"
+    exit 1
+  fi
+
+  if [[ "${TAPO_ENABLED}" -eq 1 ]]; then
+    tapo_plug "off"
+  fi
 
   ssh "${PXE_TARGET_SERVER}" "mkdir -p ${PXE_TFTP_ROOT}"
 
   echo "--> Copying kernel ${KERNEL} to TFTP server (${PXE_TARGET_SERVER}:${PXE_TFTP_ROOT}/rustix)..."
   scp "${KERNEL}" "${PXE_TARGET_SERVER}:${PXE_TFTP_ROOT}/rustix"
 
-  sleep 3 # Wait until the smart plug turns off   
-  "${PYTHON_VENV_DIR}/python" "${SCRIPTS_FOLDER}/tapo_plug.py" "on" # Turn on the smart plug
-  sleep 5 # Wait for computers to get power from the plug
+  if [[ "${TAPO_ENABLED}" -eq 1 ]]; then
+    sleep 3 # Wait until the smart plug turns off
+    tapo_plug "on" # Turn on the smart plug
+    sleep 5 # Wait for computers to get power from the plug
+  fi
 
   echo "--> Waking up physical machines via Wake-on-LAN..."
   for mac in "${WOL_MACS[@]}"; do
@@ -341,6 +365,8 @@ if [[ "${MODE}" == "bios" ]]; then
     -device qemu-xhci,id=xhci \
     -device usb-ehci,id=ehci \
     -device pci-ohci,id=ohci \
+    -device usb-kbd,bus=xhci.0 \
+    -device usb-mouse,bus=xhci.0 \
     -device piix3-usb-uhci,id=uhci \
     -monitor stdio \
     -serial file:serial.log \
@@ -360,6 +386,8 @@ else
     -device usb-ehci,id=ehci \
     -device pci-ohci,id=ohci \
     -device piix3-usb-uhci,id=uhci \
+    -device usb-kbd,bus=xhci.0 \
+    -device usb-mouse,bus=xhci.0 \
     -monitor stdio \
     -serial file:serial.log \
     $GDB_FLAGS
