@@ -5,7 +5,7 @@
 use alloc::sync::Arc;
 use core::ptr::slice_from_raw_parts;
 use crate::drivers::input::mouse::mouse::{handle_mouse_event, MouseButton, MouseButtonAction, MouseEvent};
-use crate::drivers::usb::core::irq_mutex::IrqMutex;
+use crate::misc::irq_mutex::IrqMutex;
 use crate::drivers::usb::core::usb_requests::usb_request_interrupt_in;
 use crate::drivers::usb::core::usb_transfers::{UsbDevice, UsbTransferRequest};
 use crate::drivers::usb::hid::hid_core::{on_interrupt_in, HidDriver, RawHidReport};

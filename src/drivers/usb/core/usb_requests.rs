@@ -3,7 +3,7 @@
  * 14/11/2026
  */
 use alloc::sync::Arc;
-use crate::drivers::usb::core::irq_mutex::IrqMutex;
+use crate::misc::irq_mutex::IrqMutex;
 use crate::drivers::usb::core::usb_transfers::{
     UsbDevice, UsbSetupPacket, UsbTransferCallback, UsbTransferDirection, UsbTransferRequest,
     UsbTransferStatus, UsbTransferType,

@@ -5,7 +5,7 @@
 use alloc::sync::{Arc, Weak};
 use spin::Once;
 use crate::drivers::usb::core::usb_descriptors::{UsbConfigurationTree, UsbDeviceDescriptor};
-use crate::drivers::usb::core::irq_mutex::IrqMutex;
+use crate::misc::irq_mutex::IrqMutex;
 use crate::drivers::usb::core::UsbSpeed;
 use crate::memory::dma::DmaAlloc;
 
