@@ -173,7 +173,7 @@ macro_rules! kprintln {
 #[doc(hidden)]
 pub fn _kprintln_deferred(level: LogLevel, args: Arguments) {
     let message = alloc::format!("{}", args);
-    crate::drivers::apic::apic::set_timeout(0, move || {
+    crate::drivers::apic::apic::schedule_with_timeout(0, move || {
         _kprintln(level, format_args!("{}", message));
     });
 }

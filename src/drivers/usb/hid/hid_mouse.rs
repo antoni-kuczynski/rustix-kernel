@@ -58,11 +58,13 @@ pub const MOUSE_BUTTONS_MAPPINGS: [(u8, MouseButton); 5] = [
         [3]: X absolute pos [high byte]
         [4]: Y absolute pos [low byte]
         [5]: Y absolute pos [high byte]
-        [6]: unused, my CH9329 doesnt carry button presses or scroll in this mode
+        [6]: unused, my CH9329 doesn't carry button presses or scroll in this mode
 */
-fn handle_ch92329_absolute_quirk(data: &[u8]) {
-    if data.len() < 5 {
-        kprintln_hid_core_debug!( "Skipping invalid CH9329 absolute mouse data packet with length {} < 5.", data.len());
+
+//CH9329 is an UART -> HID bridge that i use for testing on my kvm
+fn handle_ch9329_absolute_quirk(data: &[u8]) {
+    if data.len() < 6 {
+        kprintln_hid_core_debug!( "Skipping invalid CH9329 absolute mouse data packet with length {} < 6.", data.len());
         return;
     }
 
@@ -102,7 +104,7 @@ impl HidDriver for HidMouse {
 
                 data = unsafe { &*slice_from_raw_parts(data.as_ptr().add(1), 4) };
             } else if data[0] == 0x02 {
-                handle_ch92329_absolute_quirk(data);
+                handle_ch9329_absolute_quirk(data);
                 return;
             }
         }

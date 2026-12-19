@@ -36,6 +36,8 @@ pub enum PciDeviceInitError {
     XhciMsixCapabilityNotFound,
     XhciMsiCapabilityNotFound,
     XhciNoSupportedInterruptMode,
+    XhciUnsupportedPageSize,
+    Xhci64BitAddressingUnsupported,
     InsufficientMsixVectors,
     InsufficientMsiVectors,
     MsixTableBarInvalid,

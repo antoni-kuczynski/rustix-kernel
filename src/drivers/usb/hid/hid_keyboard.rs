@@ -4,7 +4,7 @@
  */
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicUsize, Ordering};
-use crate::drivers::apic::apic::set_timeout;
+use crate::drivers::apic::apic::schedule_with_timeout;
 use crate::drivers::input::kbd::keyboard::{
     handle_key_event, is_typematic_key, KeyAction, KeyEvent, TYPEMATIC_DELAY_MS, TYPEMATIC_INTERVAL_BETWEEN_PRESSES_MS,
 };
@@ -16,6 +16,10 @@ use crate::drivers::usb::hid::hid_core::{on_interrupt_in, HidDriver, RawHidRepor
 use crate::{kprintln_hid_core, kprintln_hid_core_debug};
 
 const BOOT_KEYBOARD_REPORT_LENGTH: usize = 8;
+const HID_KEY_NONE: u8 = 0x00;
+const HID_KEY_ERROR_ROLLOVER: u8 = 0x01;
+const HID_KEY_POST_FAIL: u8 = 0x02;
+const HID_KEY_ERROR_UNDEFINED: u8 = 0x03;
 
 struct Typematic {
     generation: AtomicUsize,
@@ -38,7 +42,7 @@ impl Typematic {
     //every timer has a current generation number attached to it, which is incremented
     //on every timer start/stop. when the attached gen and current gen dont match its stopped
     fn schedule(this: Arc<Self>, generation: usize, key_code: KeyCode, delay_ms: u64) {
-        set_timeout(delay_ms, move || {
+        schedule_with_timeout(delay_ms, move || {
             if this.generation.load(Ordering::SeqCst) != generation {
                 return;
             }
@@ -110,6 +114,21 @@ impl HidDriver for HidKeyboard {
             }
         }
 
+        if new_keys[2..].contains(&HID_KEY_ERROR_ROLLOVER) {
+            //user pressed more than 6 keys at once, ignore
+            return;
+        }
+
+        if new_keys[2..].contains(&HID_KEY_POST_FAIL) {
+            kprintln_hid_core!(Error, "[HID KBD] Keyboard's power on self test failed!");
+            return;
+        }
+
+        if new_keys[2..].contains(&HID_KEY_ERROR_UNDEFINED) {
+            kprintln_hid_core!(Error, "[HID KBD] Keyboard received an undefined error!");
+            return;
+        }
+
         for i in 2..new_keys.len() {
             let key = new_keys[i];
             if key != 0 && !old_keys[2..].contains(&key) {
@@ -133,7 +152,7 @@ impl HidDriver for HidKeyboard {
             }
         }
 
-        for i in 2..new_keys.len() {
+        for i in 2..old_keys.len() {
             let key = old_keys[i];
             if key != 0 && !new_keys[2..].contains(&key) {
                 if self.current_typematic_key == Some(key) {

@@ -36,12 +36,14 @@ impl InputControlContext {
         self.drop_flags |= 1 << index;
     }
 
+    /// A0 is the slot context
     pub fn add_slot_context(&mut self) {
-        self.add_context(1);
+        self.add_context(0);
     }
 
+    /// A1 is the EP0 context (dci = 1)
     pub fn add_ep0_context(&mut self) {
-        self.add_context(2);
+        self.add_context(1);
     }
 
     pub fn set_configuration_value(&mut self, val: u8) {
