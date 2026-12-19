@@ -7,7 +7,7 @@ use alloc::collections::{BTreeMap, VecDeque};
 use alloc::sync::Arc;
 use core::cmp::{max, min};
 use core::sync::atomic::{AtomicU64, Ordering};
-use crate::drivers::apic::apic::{set_timeout, timer_lapic_uptime_ms};
+use crate::drivers::apic::apic::{schedule_with_timeout, timer_lapic_uptime_ms};
 use crate::drivers::usb::core::irq_mutex::IrqMutex;
 use crate::drivers::usb::core::usb_requests::{usb_request_clear_hub_feature, usb_request_clear_hub_port_connection_change, usb_request_clear_hub_port_feature, usb_request_get_hub_descriptor, usb_request_get_hub_port_status, usb_request_get_hub_status, usb_request_set_hub_depth, usb_request_set_hub_port_feature};
 use crate::drivers::usb::core::usb_transfers::{UsbDevice, UsbDeviceId, UsbTransferRequest, UsbTransferStatus};
@@ -426,7 +426,7 @@ fn on_set_port_power_complete(request: Arc<IrqMutex<UsbTransferRequest>>) {
         //wait until the hub is ready to be powered
         let timeout = max(b_pwr_on_to_pwr_good_ms, 100);
         let device_system_id = device.system_id;
-        set_timeout(timeout, move || {
+        schedule_with_timeout(timeout, move || {
            on_all_ports_powered(device_system_id);
         });
 
@@ -848,7 +848,7 @@ fn on_port_change_status(request: Arc<IrqMutex<UsbTransferRequest>>) {
         } else {
             kprintln_hub_core!(Warn, "Over-current on port {} of hub device {} is gone, powering it again.", port_number, hub_device.system_id);
             let power_hub_device = hub_device.clone();
-            set_timeout(HUB_PORT_OVER_CURRENT_RECOVERY_MS, move || {
+            schedule_with_timeout(HUB_PORT_OVER_CURRENT_RECOVERY_MS, move || {
                 let request = usb_request_set_hub_port_feature(
                     power_hub_device.clone(), port_number, WValue::PORT_POWER, on_port_power_restored
                 );
@@ -1144,7 +1144,7 @@ fn on_clear_port_connection_change_complete(request: Arc<IrqMutex<UsbTransferReq
         return;
     }
 
-    set_timeout(HUB_PORT_CONNECT_DEBOUNCE_MS, move || {
+    schedule_with_timeout(HUB_PORT_CONNECT_DEBOUNCE_MS, move || {
         on_port_connection_debounced(hub_device, port_number);
     });
 }
@@ -1303,7 +1303,7 @@ const HUB_PORT_RESET_TIMEOUT_MS: u64 = 800;
 const HUB_PORT_RESET_RECOVERY_MS: u64 = 10;
 
 fn schedule_port_reset_poll(hub_device: Arc<UsbDevice>, port_number: u16) {
-    set_timeout(HUB_PORT_RESET_POLL_INTERVAL_MS, move || {
+    schedule_with_timeout(HUB_PORT_RESET_POLL_INTERVAL_MS, move || {
         let request = usb_request_get_hub_port_status(hub_device.clone(), port_number, on_port_reset_poll_status);
         usb_hub_submit_port_request(&hub_device, port_number, "GetPortStatus during reset", request);
     });
@@ -1411,7 +1411,7 @@ fn on_clear_port_reset_change_complete(request: Arc<IrqMutex<UsbTransferRequest>
         return;
     };
 
-    set_timeout(HUB_PORT_RESET_RECOVERY_MS, move || {
+    schedule_with_timeout(HUB_PORT_RESET_RECOVERY_MS, move || {
         on_port_reset_recovered(hub_device, port_number, speed);
     });
 }

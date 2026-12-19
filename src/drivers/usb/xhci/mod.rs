@@ -41,6 +41,7 @@ const CAP_REG_RTSOFF: u8 = 0x18;
 //OPERATIONAL REGS
 const OP_REG_USBCMD: u8 = 0x00;
 const OP_REG_USBSTS: u8 = 0x04;
+const OP_REG_PAGESIZE: u8 = 0x08;
 const OP_REG_CONFIG: u8 = 0x38;
 const OP_REG_DCBAAP: u8 = 0x30;
 const OP_REG_CRCR: u8 = 0x18;

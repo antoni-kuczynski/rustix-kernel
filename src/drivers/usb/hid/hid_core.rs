@@ -42,7 +42,9 @@ pub trait HidDriver: Send {
 
     fn start_listening(&mut self);
 
-    fn on_reports_interrupted(&mut self);
+    fn on_reports_interrupted(&mut self) {
+        //optional
+    }
 }
 
 pub struct HidCore {

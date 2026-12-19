@@ -45,12 +45,12 @@ use core::sync::atomic::{compiler_fence, AtomicUsize, Ordering};
 use spin::once::Once;
 use x86_64::structures::idt::InterruptStackFrame;
 use x86_64::{PhysAddr, VirtAddr};
-use crate::drivers::apic::apic::{set_timeout, timer_lapic_uptime_ms, LAPIC};
+use crate::drivers::apic::apic::{schedule_soon, schedule_with_timeout, timer_lapic_uptime_ms, LAPIC};
 use crate::drivers::pci::pci_bar::{BarType, PciBAR};
 use crate::drivers::pci::pci_device::PciDeviceInitError::{
     InsufficientMsixVectors, InvalidBarType, XhciControllerNotReadyTimeout,
     XhciControllerResetTimeout, XhciControllerStartTimeout, XhciControllerStopTimeout,
-    XhciMsiCapabilityNotFound,
+    XhciMsiCapabilityNotFound, Xhci64BitAddressingUnsupported, XhciUnsupportedPageSize,
 };
 use crate::drivers::pci::pci_device::{PciDevice, PciDeviceInitError, PciDeviceInitializer};
 use crate::drivers::pci::pci_io::PciVendor;
@@ -82,6 +82,7 @@ use crate::interrupts::router::register_handler_with_context;
 use crate::interrupts::vector::InterruptVector;
 use crate::{kprintln_ok, kprintln_xhci, kprintln_xhci_debug};
 use crate::drivers::usb::core::usb_hub::{Usb2HubDescriptor, Usb3HubDescriptor};
+use crate::drivers::usb::core::usb_transfers::UsbTransferStatus::Completed;
 use crate::drivers::usb::core::UsbSpeed;
 use crate::memory::dir_mapping::physical_to_virtual;
 use crate::memory::dma::{dma_alloc_zeroed, DmaAlloc};
@@ -100,6 +101,14 @@ const MAX_SLOTS_MASK: u32 = 0xFF;
 const MAX_PORTS_SHIFT: u32 = 24;
 const MAX_PORTS_MASK: u32 = 0xFF << MAX_PORTS_SHIFT;
 const CONTEXT_SIZE_64_BYTE_FLAG: u32 = 1 << 2;
+/// If the controller can use 64 bit addresses
+const AC64_FLAG: u32 = 1 << 0;
+/// Number of interrupters
+const MAX_INTERRUPTERS_SHIFT: u32 = 8;
+const MAX_INTERRUPTERS_MASK: u32 = 0x7FF << MAX_INTERRUPTERS_SHIFT;
+/// Are 4 KiB pages supported
+const PAGESIZE_4KB_FLAG: u32 = 1 << 0;
+const DOORBELL_OFFSET_MASK: u32 = !0x3;
 const CONTEXT_SIZE_64_BYTES: u32 = 64;
 const CONTEXT_SIZE_32_BYTES: u32 = 32;
 const COMMAND_RING_RESERVED_BITS: u64 = 0b111111;
@@ -312,20 +321,27 @@ fn find_pci_capability(dev: &PciDevice, capability_id: u8) -> Option<u8> {
     None
 }
 
-fn xhci_configure_interrupts(dev: &PciDevice) -> Result<XhciInterruptConfig, PciDeviceInitError> {
-    if let Some(msix_cap_ptr) = find_pci_capability(dev, PCI_CAPABILITY_ID_MSIX) {
-        //msix capability found, so configure msix
-        let config = dev.configure_msix(msix_cap_ptr, 2)?;
+fn xhci_configure_interrupts(dev: &PciDevice, max_interrupters: u32) -> Result<XhciInterruptConfig, PciDeviceInitError> {
+    //msi-x mode uses two interrupters (commands and transfers)
+    let msix_cap_ptr = find_pci_capability(dev, PCI_CAPABILITY_ID_MSIX).filter(|_| max_interrupters >= 2);
 
-        return Ok(XhciInterruptConfig::Msix {
-            capability: config.capability,
-            pba: config.pba,
-            command_vector: config.vectors[0],
-            transfer_vector: config.vectors[1],
-        });
+    if let Some(msix_cap_ptr) = msix_cap_ptr {
+        match dev.configure_msix(msix_cap_ptr, 2) {
+            Ok(config) => {
+                return Ok(XhciInterruptConfig::Msix {
+                    capability: config.capability,
+                    pba: config.pba,
+                    command_vector: config.vectors[0],
+                    transfer_vector: config.vectors[1],
+                });
+            }
+            Err(error) => {
+                kprintln_xhci!(Warn, "MSI-X setup failed ({:?}), falling back to MSI.", error);
+            }
+        }
     }
 
-    //msi-x was not found so use msi instead
+    //msi-x was not found or failed so use msi instead
     let msi_cap_ptr = find_pci_capability(dev, PCI_CAPABILITY_ID_MSI).ok_or(XhciMsiCapabilityNotFound)?;
     let msi_config = dev.configure_msi(msi_cap_ptr, 1)?;
     Ok(
@@ -858,6 +874,8 @@ pub struct XhciDevice {
     pending_requests: BTreeMap<TrbPhysAddr, Arc<IrqMutex<UsbTransferRequest>>>,
     configuration_state: XhciDeviceConfigurationState,
     is_disconnecting: bool,
+    /// Keyed by the Status Stage TRB
+    ep0_residual_on_short_data_stage: Option<(TrbPhysAddr, usize)>,
 }
 
 unsafe impl Send for XhciDevice {}
@@ -897,6 +915,7 @@ impl XhciDevice {
             pending_requests: BTreeMap::new(),
             configuration_state: XhciDeviceConfigurationState::Unconfigured,
             is_disconnecting: false,
+            ep0_residual_on_short_data_stage: None,
         }
     }
 
@@ -967,14 +986,7 @@ impl XhciDevice {
             return None;
         }
 
-        let mut status_stage_trb = TrbPhysAddr(event_trb.0 + size_of::<Trb>() as u64);
-        let next_trb = Trb::from_trb_phys_addr(status_stage_trb);
-        if next_trb.trb_type() == Trb::TRB_LINK {
-            //ring segment pointer, the low 4 bits are reserved
-            status_stage_trb = TrbPhysAddr(next_trb.parameter() & !0xF);
-        }
-
-        self.take_pending(status_stage_trb)
+        self.take_pending(status_stage_after(event_trb))
     }
 
     fn take_halted_request(&mut self, dci: u8) -> Option<Arc<IrqMutex<UsbTransferRequest>>> {
@@ -992,16 +1004,14 @@ impl XhciDevice {
         self.pending_requests.pop_first().map(|(_, request)| request)
     }
 
-    /// Whether `trb` completes the descriptor read the driver issued for itself, consuming the
-    /// record if it does.
-    /// Requests whose TRBs are on the EP0 transfer ring, the ones waiting for a command
-    /// (keyed by the command TRB) stay.
-    fn take_ep0_ring_requests(&mut self) -> Vec<Arc<IrqMutex<UsbTransferRequest>>> {
-        let Some(ep0) = self.transfer_rings[EP0_DCI as usize].as_ref() else {
+    /// Removes the requests whose TRBs are on the transfer ring of `dci`. Requests waiting for
+    /// a command (keyed by the command TRB) stay.
+    fn take_ring_requests(&mut self, dci: u8) -> Vec<Arc<IrqMutex<UsbTransferRequest>>> {
+        let Some(ring) = self.transfer_rings.get(dci as usize).and_then(|ring| ring.as_ref()) else {
             return Vec::new();
         };
-        let first_trb = ep0.ring.ring().trb_phys(0).as_u64();
-        let last_trb = ep0.ring.ring().trb_phys(TRANSFER_RING_TRBS - 1).as_u64();
+        let first_trb = ring.ring.ring().trb_phys(0).as_u64();
+        let last_trb = ring.ring.ring().trb_phys(TRANSFER_RING_TRBS - 1).as_u64();
 
         let keys: Vec<TrbPhysAddr> = self.pending_requests
             .keys()
@@ -1088,6 +1098,7 @@ impl XhciDevice {
             data_stage_td.set_transfer_length(transfer_length as u32);
             data_stage_td.set_chain(false);
             data_stage_td.set_ioc(false);
+            data_stage_td.set_isp(true); //report an event on short packet
             data_stage_td.set_idt(false);
             data_stage_td.set_data_buffer(dma_alloc);
             data_stage_td.set_interrupter_target(interrupter_target);
@@ -1361,7 +1372,7 @@ impl XHCI {
         };
 
         self.start_default_address_timeout(next_hub_device.hardware_id, next_port_number);
-        set_timeout(0, move || {
+        schedule_soon(move || {
             usb_hub_send_port_reset(next_hub_device, next_port_number);
         });
     }
@@ -1745,16 +1756,15 @@ impl XHCI {
             return;
         }
 
-        if matches!(ports.state(port), PortState::Enabled) {
+        if ports.slot(port).is_some() {
             kprintln_xhci!(
                 Warn,
-                "[PORT {}] Device on addressed port disconnected/bounced.",
-                port
+                "[PORT {}] Device on addressed port disconnected/bounced (state {:?}).",
+                port,
+                ports.state(port)
             );
 
-            if ports.slot(port).is_some() {
-                self.disable_slot_locked(&mut ports, port);
-            }
+            self.disable_slot_locked(&mut ports, port);
         }
 
         ports.set_state(port, PortState::Debounce { generation: 0 });
@@ -1860,7 +1870,7 @@ impl XHCI {
             return;
         }
 
-        defer_with_xhci(self.id, 10, move |xhci1| {
+        defer_with_xhci(self.id, 0, move |xhci1| {
             let xhci = xhci1.clone();
 
             kprintln_xhci_debug!( "Endpoint configured, sending SET_CONFIGURATION request.");
@@ -1999,7 +2009,7 @@ impl XHCI {
                 return;
             }
 
-            defer_with_xhci(self.id, 10, move |xhci| unsafe {
+            defer_with_xhci(self.id, 0, move |xhci| unsafe {
                 xhci.allocate_device(location, slot_id)
             });
             return;
@@ -2040,7 +2050,7 @@ impl XHCI {
             ports.set_slot(port, slot_id);
         }
 
-        defer_with_xhci(self.id, 10, move |xhci| unsafe {
+        defer_with_xhci(self.id, 0, move |xhci| unsafe {
             xhci.allocate_device(location, slot_id)
         });
     }
@@ -2465,8 +2475,10 @@ impl XHCI {
             // slot handed back to the controller must not disturb the slot the port still uses.
             let mut ports = self.ports.lock();
             if ports.slot(port) == Some(slot_id) {
-                ports.set_state(port, PortState::Idle);
                 ports.clear_slot(port);
+                if !matches!(ports.state(port), PortState::Debounce { .. } | PortState::ResetInProgress { .. }) {
+                    ports.set_state(port, PortState::Idle);
+                }
             }
         }
 
@@ -2537,7 +2549,7 @@ impl XHCI {
         let dequeue_target = self.device_from_slot_id(slot_id).and_then(|device| {
             let mut dev = device.lock();
             if dci == EP0_DCI {
-                skipped_requests = dev.take_ep0_ring_requests();
+                skipped_requests = dev.take_ring_requests(EP0_DCI);
             }
             let ring = dev.transfer_rings.get_mut(dci as usize)?.as_mut()?;
             ring.ring.get_enqueue_phys().ok().map(|address| (address, ring.ring.cycle_state()))
@@ -2739,12 +2751,12 @@ impl XHCI {
 
         //the next step is sending a set tr dequeue pointer, to skip past the trb that points to
         //the broken transfer
-        let (new_addr, dequeue_cycle_state) = {
+        let (new_addr, dequeue_cycle_state, skipped_requests) = {
             let Some(dev_lock) = self.device_from_slot_id(slot_id) else {
                 kprintln_xhci!(Error, "[SLOT {}] No device present at slot - on_endpoint_reset.", slot_id);
                 return;
             };
-            let dev = dev_lock.lock();
+            let mut dev = dev_lock.lock();
             let Some(ring) = dev.transfer_rings.get(endpoint_dci as usize).and_then(|ring| ring.as_ref()) else {
                 kprintln_xhci!(Error, "[SLOT {}] No transfer ring at DCI={} to skip the broken TD on.", slot_id, endpoint_dci);
                 return;
@@ -2755,8 +2767,14 @@ impl XHCI {
                 return;
             };
             let dequeue_cycle_state = ring.ring.cycle_state();
-            (new_addr, dequeue_cycle_state)
+
+            //moving to the enqueue pointer skips every TD queued behind the broken one
+            (new_addr, dequeue_cycle_state, dev.take_ring_requests(endpoint_dci))
         };
+
+        for request in skipped_requests {
+            complete_request(request, UsbTransferStatus::Error, 0);
+        }
 
         self.set_new_tr_dequeue_pointer(new_addr, slot_id, endpoint_dci, dequeue_cycle_state)
     }
@@ -2793,7 +2811,6 @@ impl XHCI {
             return;
         };
 
-        //TODO: proper error handling
         let status = match completion_code {
             TrbCompletionCode::SUCCESS | TrbCompletionCode::SHORT_PACKET => {
                 UsbTransferStatus::Completed
@@ -2857,19 +2874,27 @@ impl XHCI {
                         trb.transfer_length()
                     );
 
-                    let dequeue_target = {
+                    let (dequeue_target, skipped_requests) = {
                         let mut dev = device.lock();
                         let request = dev.take_pending_for_event(endpoint_dci, event_trb);
+                        //moving to the enqueue pointer skips every TD queued behind the broken one
+                        let skipped_requests = dev.take_ring_requests(endpoint_dci);
 
-                        match dev.transfer_rings[endpoint_dci as usize].as_mut() {
+                        let dequeue_target = match dev.transfer_rings[endpoint_dci as usize].as_mut() {
                             Some(ring) => {
                                 ring.halted_request = request;
                                 ring.halt_reason = XhciHaltReason::UnknownError;
                                 ring.ring.get_enqueue_phys().ok().map(|address| (address, ring.ring.cycle_state()))
                             }
                             None => None,
-                        }
+                        };
+
+                        (dequeue_target, skipped_requests)
                     };
+
+                    for request in skipped_requests {
+                        complete_request(request, UsbTransferStatus::Error, 0);
+                    }
 
                     //just move past it
                     if let Some((new_addr, dequeue_cycle_state)) = dequeue_target {
@@ -2886,8 +2911,19 @@ impl XHCI {
         let residual = trb.transfer_length() as usize;
 
         match self.finished_trb_type(event_trb) {
+            Trb::TRB_DATA_STAGE => {
+                //only a short packet reports the data stage
+                device.lock().ep0_residual_on_short_data_stage = Some((status_stage_after(event_trb), residual));
+            }
             Trb::TRB_STATUS_STAGE => {
-                self.on_control_transfer_completion(&device, slot_id, event_trb, status, residual)
+                //saved residual counts if it belongs to this TD
+                let short_data_stage = device.lock().ep0_residual_on_short_data_stage.take();
+                let data_stage_residual = match short_data_stage {
+                    Some((status_trb, data_residual)) if status_trb == event_trb => data_residual,
+                    _ => 0,
+                };
+
+                self.on_control_transfer_completion(&device, slot_id, event_trb, status, residual + data_stage_residual)
             }
             Trb::TRB_NORMAL => {
                 self.on_data_transfer_completion(&device, slot_id, event_trb, status, residual, endpoint_dci)
@@ -3078,10 +3114,8 @@ impl XHCI {
                 ctx.set_tr_dequeue_ptr(transfer_ring_dma.phys.as_u64());
                 ctx.set_dequeue_cycle_state(true);
 
-                let mps = (ep.w_max_packet_size & 0x7FF) as u32;
-                let extra = ((ep.w_max_packet_size >> 11) & 0x3) as u32;
-
-                ctx.set_max_packet_size(mps);
+                let max_packet_size = (ep.w_max_packet_size & 0x7FF) as u32;
+                ctx.set_max_packet_size(max_packet_size);
 
                 dev.transfer_rings[dci as usize] = Some(TransferRingSlot {
                     ring: transfer_ring,
@@ -3110,7 +3144,7 @@ impl XHCI {
                     }
                 } else {
                     //high speed and others
-                    (ep.b_interval - 1) as u32
+                    (ep.b_interval - 1).min(15) as u32
                 };
 
 
@@ -3135,12 +3169,28 @@ impl XHCI {
                     3
                 };
 
+                //TODO: super speed: take max burst and max ESIT stuff from SuperSpeed endpoint companion descriptor
+                let extra = ((ep.w_max_packet_size >> 11) & 0x3) as u32;
+                let max_packet_size = (ep.w_max_packet_size & 0x07FF) as u32;
+                let is_periodic = (ep.bm_attributes & 0x03) == 1 || (ep.bm_attributes & 0x03) == 3;
+
+                let (max_burst, max_esit_payload) = if is_periodic {
+                    (extra, max_packet_size * (extra + 1))
+                } else {
+                    (0, 0)
+                };
+
+                let average_trb_length = if is_periodic {
+                    max_esit_payload
+                } else {
+                    ep.w_max_packet_size as u32
+                };
 
                 ctx.set_ep_type(ep_type);
                 ctx.set_error_count(error_count);
-                ctx.set_max_burst(0);
-                ctx.set_avg_trb_len(ep.w_max_packet_size as u32);
-                ctx.set_max_esit_payload(extra);
+                ctx.set_max_burst(max_burst);
+                ctx.set_avg_trb_len(average_trb_length);
+                ctx.set_max_esit_payload(max_esit_payload);
             }
         }
 
@@ -3252,6 +3302,7 @@ impl XHCI {
         status: UsbTransferStatus,
         residual: usize,
     ) {
+
         let (pending, is_descriptor_probe, configuration_state) = {
             let mut dev = device.lock();
             let dci = EP0_DCI;
@@ -3266,8 +3317,18 @@ impl XHCI {
             }
 
             let configuration_state = dev.configuration_state;
-            if configuration_state == PendingSetConfiguration {
-                dev.configuration_state = Configured;
+            match configuration_state {
+                PendingSetConfiguration if status == Completed => {
+                    dev.configuration_state = Configured;
+                }
+                PendingSetConfiguration => {
+                    dev.configuration_state = XhciDeviceConfigurationState::Unconfigured;
+                }
+                PendingHubConfiguration { .. } if status != Completed => {
+                    //configured only if hub descriptor read failed
+                    dev.configuration_state = Configured;
+                }
+                _ => {}
             }
 
             (
@@ -3277,7 +3338,7 @@ impl XHCI {
             )
         };
 
-        if let PendingHubConfiguration { is_super_speed } = configuration_state {
+        if let PendingHubConfiguration { is_super_speed } = configuration_state && status == Completed {
             self.configure_usb_hub(device, is_super_speed, pending);
             return;
         }
@@ -3471,7 +3532,7 @@ impl XHCI {
             self.release_default_address(parent_hub_slot_id, port as u16);
         }
 
-        set_timeout(10, move || {
+        schedule_soon(move || {
             let parent_hub = parent_hub_slot_id.and_then(|hub_slot_id| usb_find_device(&controller, hub_slot_id));
             if parent_hub_slot_id.is_some() && parent_hub.is_none() {
                 kprintln_xhci!(Warn, "[SLOT {}] Parent hub slot {:?} is not registered in usb core.", slot_id, parent_hub_slot_id);
@@ -3528,6 +3589,18 @@ fn max_packet_size_0(port_speed: u8, reported: u8) -> Option<u32> {
     matches!(reported, 8 | 16 | 32 | 64).then_some(reported as u32)
 }
 
+/// Get status stage TRB that follows a data stage TRB on EP0
+unsafe fn status_stage_after(data_stage_trb: TrbPhysAddr) -> TrbPhysAddr {
+    let status_stage_trb = TrbPhysAddr(data_stage_trb.0 + size_of::<Trb>() as u64);
+    let next_trb = Trb::from_trb_phys_addr(status_stage_trb);
+    if next_trb.trb_type() == Trb::TRB_LINK {
+        //ring segment pointer, lower 4 bits are reserved
+        return TrbPhysAddr(next_trb.parameter() & !0xF);
+    }
+
+    status_stage_trb
+}
+
 fn complete_all_requests_disconnected(device: &Arc<IrqMutex<XhciDevice>>) {
     let requests = device.lock().take_all_requests();
     for request in requests {
@@ -3549,7 +3622,7 @@ fn complete_request(
     };
 
     if let Some(callback) = callback {
-        set_timeout(10, move || {
+        schedule_soon(move || {
             callback(request);
         });
     }
@@ -3574,11 +3647,18 @@ fn defer_with_xhci<F>(xhci_id: usize, delay_ms: u64, f: F)
 where
     F: FnOnce(&Arc<XHCI>) + Send + 'static,
 {
-    set_timeout(delay_ms, move || {
+    let xhci_function = move || {
         if let Some(xhci) = xhci_by_id(xhci_id) {
             f(&xhci);
         }
-    });
+    };
+
+    if delay_ms == 0 {
+        schedule_soon(xhci_function);
+        return;
+    }
+
+    schedule_with_timeout(delay_ms, xhci_function);
 }
 
 //==================================================================================================
@@ -3802,6 +3882,15 @@ impl PciDeviceInitializer for XHCI {
             let hcsparams1 = mmio_read::<u32>(cap_base, CAP_REG_HCSPARAMS1 as u64);
             let hccparams1 = mmio_read::<u32>(cap_base, CAP_REG_HCCPARAMS1 as u64);
 
+            if (hccparams1 & AC64_FLAG) == 0 {
+                return Err(Xhci64BitAddressingUnsupported);
+            }
+            let page_size = mmio_read::<u32>(operational_base, OP_REG_PAGESIZE as u64);
+            if (page_size & PAGESIZE_4KB_FLAG) == 0 {
+                return Err(XhciUnsupportedPageSize);
+            }
+            let max_interrupters = (hcsparams1 & MAX_INTERRUPTERS_MASK) >> MAX_INTERRUPTERS_SHIFT;
+
             //enable all slots
             let max_slots = hcsparams1 & MAX_SLOTS_MASK;
             let max_ports = ((hcsparams1 & MAX_PORTS_MASK) >> MAX_PORTS_SHIFT) as usize;
@@ -3851,7 +3940,7 @@ impl PciDeviceInitializer for XHCI {
                     | COMMAND_RING_CYCLE_STATE,
             );
 
-            let interrupt_config = xhci_configure_interrupts(&dev)?;
+            let interrupt_config = xhci_configure_interrupts(&dev, max_interrupters)?;
 
 
             let primary = xhci_setup_interrupter(
@@ -3892,7 +3981,7 @@ impl PciDeviceInitializer for XHCI {
             let supported_protocols = parse_xhci_supported_protocols(ext_cap_address, max_ports);
             xhci_enable_usb3_port_power(operational_base, &supported_protocols);
 
-            let doorbell_offset = mmio_read::<u32>(cap_base, CAP_REG_DBOFF as u64);
+            let doorbell_offset = mmio_read::<u32>(cap_base, CAP_REG_DBOFF as u64) & DOORBELL_OFFSET_MASK;
 
             let xhci_arc = Arc::new(XHCI {
                 regs: XhciRegs {
@@ -3989,18 +4078,19 @@ impl UsbHostController for XHCI {
 
             //for the SET_CONFIGURATION request, first we need to send a configure endpoint
             //trb before we issue the request
-            if setup.b_request == 0x09 && !is_set_configuration_retry {
+            let is_set_configuration_request = setup.b_request == 0x09 && setup.bm_request_type == 0x00;
+            if  is_set_configuration_request && !is_set_configuration_retry {
                 dev.lock().configuration_state = PendingSetConfiguration;
                 kprintln_xhci_debug!( "Set device to pending set configuration.");
 
                 unsafe { self.on_pending_set_configuration(request, &dev) };
                 return Ok(());
-            } else if (setup.w_value >> 8) == 0x2A {
-                //usb3 hub
+            } else if (setup.w_value >> 8) == 0x2A && setup.b_request == 0x06 {
+                //usb3 hub and GET_DESCRIPTOR
                 let is_super_speed = true;
                 dev.lock().configuration_state = PendingHubConfiguration {is_super_speed};
-            } else if (setup.w_value >> 8) == 0x29 {
-                //usb2 hub
+            } else if (setup.w_value >> 8) == 0x29 && setup.b_request == 0x06 {
+                //usb2 hub and GET_DESCRIPTOR
                 let is_super_speed = false;
                 dev.lock().configuration_state = PendingHubConfiguration {is_super_speed};
             }

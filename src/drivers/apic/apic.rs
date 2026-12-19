@@ -326,7 +326,8 @@ impl Ord for TimerTask {
 
 use x86_64::instructions::interrupts;
 
-pub fn set_timeout<F>(delay_ms: u64, callback: F)
+/// Schedules function with timeout in milliseconds
+pub fn schedule_with_timeout<F>(delay_ms: u64, callback: F)
 where
     F: FnOnce() + Send + 'static,
 {
@@ -341,6 +342,12 @@ where
         let mut queue = TIMER_QUEUE.lock();
         queue.push(Reverse(task));
     });
+}
+
+/// Schedules function to run as soon as possible
+pub fn schedule_soon<F: FnOnce() + Send + 'static>(callback: F) {
+    let task = TimerTask { execute_at_tick: 0, callback: Box::new(callback) };
+    interrupts::without_interrupts(|| WORK_QUEUE.lock().push_back(task));
 }
 
 /// min heap priority queue to store tasks

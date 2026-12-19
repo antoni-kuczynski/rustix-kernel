@@ -185,7 +185,7 @@ impl UsbTransferRequest {
         Self {
             target_device: device,
             endpoint_address: endpoint_num,
-            transfer_direction: UsbTransferDirection::HostToDevice,
+            transfer_direction: UsbTransferDirection::DeviceToHost,
             transfer_type: UsbTransferType::Interrupt,
             setup_packet: None,
             dma_buffer: Some(dma_buffer),
