@@ -14,6 +14,7 @@ mod memory;
 pub mod video;
 mod misc;
 
+use core::arch::asm;
 use alloc::string::ToString;
 use core::panic::PanicInfo;
 use crate::boot::cpuid::cpuid_init;
@@ -35,6 +36,7 @@ use crate::memory::secure_stack::switch_to_secure_stack;
 use crate::misc::prng::prng_init;
 use crate::video::framebuffer::{double_buffering_init, framebuffer_init, FramebufferColor, FRAMEBUFFER, __FB_PANIC_ONLY};
 use crate::video::kprint::early_text_buffer_init;
+use crate::drivers::apic::io_apic::{io_apics_init};
 
 unsafe extern "C" {
     static endKernel: u32;
@@ -42,8 +44,6 @@ unsafe extern "C" {
     static earlyHeapEnd: u64;
     static __oldMultibootPhysAddr: u32;
 }
-
-use core::arch::asm;
 
 fn print_call_stack() {
     unsafe {
@@ -185,6 +185,7 @@ fn kernel_main_post_stack() -> ! {
 
     acpi_init();
     apic_bsp_init();
+    io_apics_init();
     pci_init();
     prng_init();
 

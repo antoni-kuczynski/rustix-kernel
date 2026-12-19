@@ -56,7 +56,7 @@ use crate::drivers::pci::pci_device::{PciDevice, PciDeviceInitError, PciDeviceIn
 use crate::drivers::pci::pci_io::PciVendor;
 use crate::drivers::pci::pci_msi::{MsiCapability, MsixCapability, MsixPBA};
 use crate::drivers::pci::*;
-use crate::drivers::usb::core::irq_mutex::{IrqGuard, IrqMutex};
+use crate::misc::irq_mutex::{IrqGuard, IrqMutex};
 use crate::drivers::usb::core::usb_core::{usb_find_device, usb_register_device, usb_unregister_device_by_hardware_id};
 use crate::drivers::usb::core::usb_hub::{usb_hub_send_port_reset, UsbDefaultAddressSemaphore};
 use crate::drivers::usb::core::usb_transfers::{

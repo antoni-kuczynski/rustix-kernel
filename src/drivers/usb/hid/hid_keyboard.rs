@@ -9,7 +9,7 @@ use crate::drivers::input::kbd::keyboard::{
     handle_key_event, is_typematic_key, KeyAction, KeyEvent, TYPEMATIC_DELAY_MS, TYPEMATIC_INTERVAL_BETWEEN_PRESSES_MS,
 };
 use crate::drivers::input::kbd::KeyCode;
-use crate::drivers::usb::core::irq_mutex::IrqMutex;
+use crate::misc::irq_mutex::IrqMutex;
 use crate::drivers::usb::core::usb_requests::usb_request_interrupt_in;
 use crate::drivers::usb::core::usb_transfers::{UsbDevice, UsbTransferRequest};
 use crate::drivers::usb::hid::hid_core::{on_interrupt_in, HidDriver, RawHidReport};
